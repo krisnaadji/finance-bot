@@ -32,7 +32,7 @@ async function claimDueWork(): Promise<DueWork> {
   if (error) throw new Error('recovery_claim_unavailable');
   return decodeDueWork(data);
 }
-async function cleanupExpiredExports(): Promise<void> {
+export async function cleanupExpiredExports(): Promise<void> {
   try {
     const { error } = await supabase.rpc('cleanup_expired_finance_exports', { p_limit: 1000 });
     if (error) logger.warn('scheduler', 'export_cleanup_unavailable');
@@ -46,7 +46,7 @@ async function dispatchOutbounds(ids: string[]): Promise<void> {
 }
 
 export async function recoverDueWork(env: WorkerEnv): Promise<void> {
-  const [work] = await Promise.all([claimDueWork(), cleanupExpiredExports()]);
+  const work = await claimDueWork();
   await Promise.all([
     Promise.all(work.inboxIds.map(inboxId => env.BOT_QUEUE.send({ inboxId }))),
     dispatchOutbounds(work.outboundIds),

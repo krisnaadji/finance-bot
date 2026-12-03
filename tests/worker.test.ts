@@ -8,10 +8,13 @@ import crypto from 'node:crypto';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ ingest: vi.fn(), processInbox: vi.fn(), recoverDueWork: vi.fn(), sendBatch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ ingest: vi.fn(), processInbox: vi.fn(), recoverDueWork: vi.fn(), cleanupExpiredExports: vi.fn(), sendBatch: vi.fn() }));
 vi.mock('../src/intake/repository', () => ({ ingest: mocks.ingest }));
 vi.mock('../src/processing/processor', () => ({ processInbox: mocks.processInbox }));
-vi.mock('../src/recovery', () => ({ recoverDueWork: mocks.recoverDueWork }));
+vi.mock('../src/recovery', () => ({
+  recoverDueWork: mocks.recoverDueWork,
+  cleanupExpiredExports: mocks.cleanupExpiredExports,
+}));
 
 import app, { queue, scheduled, type WorkerEnv } from '../src/worker';
 /**
@@ -35,6 +38,7 @@ afterEach(() => {
   mocks.ingest.mockReset().mockResolvedValue({ ids: [], conflicts: [] });
   mocks.processInbox.mockReset();
   mocks.recoverDueWork.mockReset().mockResolvedValue(undefined);
+  mocks.cleanupExpiredExports.mockReset().mockResolvedValue(undefined);
   mocks.sendBatch.mockReset().mockResolvedValue(undefined);
 });
 
@@ -335,9 +339,19 @@ describe('queue and scheduled handlers', () => {
   it('runs bounded recovery from the scheduled entry point', async () => {
     const { ctx, settled } = createCtx();
     const env = { BOT_QUEUE: { sendBatch: mocks.sendBatch, send: vi.fn() } };
-    scheduled({} as ScheduledController, env as unknown as WorkerEnv, ctx);
+    scheduled({ cron: '* * * * *' } as ScheduledController, env as unknown as WorkerEnv, ctx);
     await settled();
     expect(mocks.recoverDueWork).toHaveBeenCalledOnce();
     expect(mocks.recoverDueWork).toHaveBeenCalledWith(env);
+    expect(mocks.cleanupExpiredExports).not.toHaveBeenCalled();
+  });
+
+  it('runs only export cleanup from the hourly trigger', async () => {
+    const { ctx, settled } = createCtx();
+    const env = { BOT_QUEUE: { sendBatch: mocks.sendBatch, send: vi.fn() } };
+    scheduled({ cron: '0 * * * *' } as ScheduledController, env as unknown as WorkerEnv, ctx);
+    await settled();
+    expect(mocks.cleanupExpiredExports).toHaveBeenCalledOnce();
+    expect(mocks.recoverDueWork).not.toHaveBeenCalled();
   });
 });

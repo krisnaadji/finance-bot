@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { afterAll,beforeAll,expect,it } from 'vitest';
 import { applyPhase2MigrationsThrough,closeFixture,seedLinkedFixture,sql,sqlAs } from './helpers/phase2Db';
 import type { Fixture } from './helpers/phase2Db';
@@ -14,7 +15,10 @@ async function committed(f:Fixture){
  const [{result}]=await sql<{result:{outboundIds:string[];transactionIds:string[]}}> ('select public.commit_bot_command($1,$2) as result',[claim.id,claim.fence]);
  return {messageId,...result};
 }
-beforeAll(()=>applyPhase2MigrationsThrough('202610130003_delivery_recovery.sql'));
+beforeAll(async()=>{
+ await applyPhase2MigrationsThrough('202610130003_delivery_recovery.sql');
+ await sql(await readFile(new URL('../../supabase/migrations/202610180002_bot_recovery_indexes.sql',import.meta.url),'utf8'));
+});
 afterAll(closeFixture);
 it('freezes the canonical receipt before a later dashboard edit and settles provider mapping atomically',async()=>{
  const f=await seedLinkedFixture(),created=await committed(f),outbound=created.outboundIds[0];
@@ -100,4 +104,24 @@ it('claims bounded due work once and records the next wake before enqueueing',as
  expect(outbound.next_wake_at.getTime()).toBeGreaterThan(Date.now()+55_000);
  const [{again}]=await sql<{again:{inboxIds:string[];outboundIds:string[]}}> ('select public.claim_bot_recovery_work(50,50,60) as again');
  expect(again).toEqual({inboxIds:[],outboundIds:[]});
+});
+
+it('settles stale leases and expired outbounds without returning them as due work',async()=>{
+ const f=await seedLinkedFixture(),stale=(await committed(f)).outboundIds[0],expired=(await committed(f)).outboundIds[0];
+ await sql("update public.bot_outbound set state='sending',lease_until=clock_timestamp()-interval '1 second' where id=$1",[stale]);
+ await sql("update public.bot_outbound set expires_at=clock_timestamp()-interval '1 second' where id=$1",[expired]);
+ const [{inbox_id:inbox}]=await sql<{inbox_id:string}>('select inbox_id from public.bot_outbound where id=$1',[stale]);
+ await sql("update public.bot_inbox set state='processing',attempt=5,lease_until=clock_timestamp()-interval '1 second' where id=$1",[inbox]);
+ const [{work}]=await sqlAs<{work:{inboxIds:string[];outboundIds:string[]}}>('service_role',
+  'select public.claim_bot_recovery_work(50,50,60) as work');
+ expect(work.inboxIds).not.toContain(inbox);
+ expect(work.outboundIds).not.toContain(stale);
+ expect(work.outboundIds).not.toContain(expired);
+ const outbounds=await sql('select id,state,diagnostic_code from public.bot_outbound where id in ($1,$2)',[stale,expired]);
+ expect(outbounds).toEqual(expect.arrayContaining([
+  {id:stale,state:'uncertain',diagnostic_code:'interrupted_send'},
+  {id:expired,state:'resolved',diagnostic_code:'expired'},
+ ]));
+ const [row]=await sql('select state,diagnostic_code from public.bot_inbox where id=$1',[inbox]);
+ expect(row).toEqual({state:'failed',diagnostic_code:'attempts_exhausted'});
 });

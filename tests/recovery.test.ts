@@ -31,7 +31,7 @@ vi.mock('../src/processing/commit', () => ({
 vi.mock('../src/delivery/dispatch', () => ({ dispatchOutbound: state.dispatchOutbound }));
 
 import { processInbox } from '../src/processing/processor';
-import { recoverDueWork } from '../src/recovery';
+import { cleanupExpiredExports, recoverDueWork } from '../src/recovery';
 import type { InboxClaim } from '../src/intake/types';
 
 const inboxId = '123e4567-e89b-42d3-a456-426614174000';
@@ -117,22 +117,27 @@ it('uses the shared freezing and dispatch path for database-selected due outboun
   expect(state.rpc).toHaveBeenCalledWith('claim_bot_recovery_work', {
     p_inbox_limit: 50, p_outbound_limit: 50, p_wake_delay_seconds: 60,
   });
+  expect(state.rpc).toHaveBeenCalledTimes(1);
   expect(queueSend).toHaveBeenCalledTimes(1);
   expect(queueSend).toHaveBeenCalledWith({ inboxId });
   expect(state.dispatchOutbound).toHaveBeenCalledWith(outboundId);
 });
-it('cleans expired export snapshots during scheduled recovery', async () => {
-  state.rpc.mockImplementation(async (name: string) => ({ data: { inboxIds: [], outboundIds: [] }, error: null }));
-  await recoverDueWork({ BOT_QUEUE: { send: vi.fn() } } as never);
+it('cleans expired export snapshots separately from recovery', async () => {
+  state.rpc.mockResolvedValueOnce({ data: 0, error: null });
+  await cleanupExpiredExports();
   expect(state.rpc).toHaveBeenCalledWith('cleanup_expired_finance_exports', { p_limit: 1000 });
+  expect(state.rpc).toHaveBeenCalledTimes(1);
 });
 
 it('continues inbox and outbound recovery when export cleanup is unavailable', async () => {
   const queueSend = vi.fn();
-  state.rpc.mockImplementation(async (name: string) => name === 'cleanup_expired_finance_exports'
-    ? { data: null, error: { code: '08006' } }
-    : { data: { inboxIds: [inboxId], outboundIds: [] }, error: null });
-  await expect(recoverDueWork({ BOT_QUEUE: { send: queueSend } } as never)).resolves.toBeUndefined();
+  state.rpc
+    .mockResolvedValueOnce({ data: null, error: { code: '08006' } })
+    .mockResolvedValueOnce({ data: { inboxIds: [inboxId], outboundIds: [] }, error: null });
+  await expect(Promise.all([
+    cleanupExpiredExports(),
+    recoverDueWork({ BOT_QUEUE: { send: queueSend } } as never),
+  ])).resolves.toEqual([undefined, undefined]);
   expect(queueSend).toHaveBeenCalledWith({ inboxId });
 });
 
