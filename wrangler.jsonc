@@ -14,7 +14,7 @@
       "max_concurrency": 1
     }]
   },
-  "triggers": { "crons": ["* * * * *"] },
+  "triggers": { "crons": ["* * * * *", "0 * * * *"] },
 
   // No `vars` block by design. Every configuration value — including the
   // non-secret ones like GATEWAY and LOG_LEVEL — is set with

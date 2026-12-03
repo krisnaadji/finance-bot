@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { ingest } from './intake/repository';
 import { normalizeDeliveries } from './intake/normalize';
 import { processInbox } from './processing/processor';
-import { recoverDueWork } from './recovery';
+import { cleanupExpiredExports, recoverDueWork } from './recovery';
 import { logger } from './utils/logger';
 import { verifyFonnteToken, verifyMetaSignature } from './utils/webhookAuth';
 import { readWebhookBody } from './intake/http';
@@ -115,7 +115,11 @@ export async function queue(batch: MessageBatch<{ inboxId: string }>): Promise<v
     }
   }));
 }
-export function scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): void {
+export function scheduled(controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): void {
+  if (controller.cron === '0 * * * *') {
+    ctx.waitUntil(cleanupExpiredExports());
+    return;
+  }
   ctx.waitUntil(recoverDueWork(env).catch(error => logger.error('scheduler', 'recovery_failed', error)));
 }
 export default Object.assign(app, { fetch, queue, scheduled });
